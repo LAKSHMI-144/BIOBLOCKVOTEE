@@ -17,7 +17,8 @@ export default function Vote({ mode = 'auth' }) {
   const webcamRef = useRef(null)
   const streamRef = useRef(null)
   const busy = useRef(false)
-  const { voter, setVoter, token, setToken, pendingId, setReceipt: saveReceipt, logout } = useVoter()
+  const autoAttemptRef = useRef(false)
+  const { voter, setVoter, token, setToken, setReceipt: saveReceipt, logout } = useVoter()
   const [step, setStep] = useState(mode === 'vote' ? 'vote' : 'auth')
   const [candidates, setCandidates] = useState([])
   const [election, setElection] = useState(null)
@@ -50,6 +51,13 @@ export default function Vote({ mode = 'auth' }) {
     axios.get(`${API}/votes/election`).then(r => setElection(r.data)).catch(() => {})
   }, [mode])  // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (mode === 'auth' && cameraReady && !autoAttemptRef.current) {
+      autoAttemptRef.current = true
+      authenticate()
+    }
+  }, [mode, cameraReady]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const fail = (text) => setMsg({ type: 'error', text })
 
   const stopCamera = () => {
@@ -63,6 +71,7 @@ export default function Vote({ mode = 'auth' }) {
     setLoading(false)
     setMsg(null)
     setActiveChallenge('')
+    autoAttemptRef.current = false
     if (!cameraReady) {
       stopCamera()
       streamRef.current = null
@@ -73,20 +82,21 @@ export default function Vote({ mode = 'auth' }) {
     setLivenessState('camera_ready')
   }
 
-  const authenticate = async () => {
+  async function authenticate() {
     if (busy.current) return
     if (!cameraReady) {
       setLivenessState('service_error')
       return fail(t('auth.cameraError'))
     }
+
     busy.current = true
     setLoading(true)
     setMsg(null)
     setActiveChallenge('')
     setLivenessState('checking_liveness')
-    let verificationStage = 'liveness'
+
     try {
-      const challengeRes = await axios.post(`${API}/voters/liveness-challenge`, { voter_id: pendingId })
+      const challengeRes = await axios.post(`${API}/voters/liveness-challenge`)
       const { challenge_token: challengeToken, actions, frame_count: frameCount } = challengeRes.data
       const challengeAction = actions?.[0]
       if (!challengeToken || !Array.isArray(actions) || actions.length !== 1 || !['blink', 'turn_left', 'turn_right'].includes(challengeAction) || ![16, 24].includes(frameCount)) {
@@ -124,39 +134,34 @@ export default function Vote({ mode = 'auth' }) {
         error.code = 'CHALLENGE_INVALID'
         throw error
       }
+
       const liveRes = await axios.post(`${API}/voters/check-liveness`, {
         challenge_token: challengeToken,
-        frames,
-        voter_id: pendingId
+        frames
       })
       const identityFrameIndex = liveRes.data?.identity_frame_index
-      if (
-        !liveRes.data?.success
-        || liveRes.data.liveness_passed !== true
-        || !liveRes.data.liveness_token
-        || !Number.isInteger(identityFrameIndex)
-        || identityFrameIndex < 0
-        || identityFrameIndex >= frames.length
-      ) {
+      if (!liveRes.data?.success || liveRes.data.liveness_passed !== true || !liveRes.data.liveness_token || !Number.isInteger(identityFrameIndex) || identityFrameIndex < 0 || identityFrameIndex >= frames.length) {
         const error = new Error(liveRes.data?.message || t('auth.blinkNotDetected'))
         error.response = { status: 403, data: liveRes.data }
         throw error
       }
+
       setActiveChallenge('')
       setLivenessState('liveness_passed')
       await delay(120)
-      verificationStage = 'identity'
       setLivenessState('recognizing_face')
+
       const res = await axios.post(`${API}/voters/authenticate`, {
         liveness_token: liveRes.data.liveness_token,
-        image: frames[identityFrameIndex],
-        voter_id: pendingId
-      })
+        image: frames[identityFrameIndex]
+      }, { timeout: 65000 })
+
       if (!res.data?.success || res.data.liveness_passed !== true || !res.data.session_token || !res.data.voter_id) {
         const error = new Error(res.data?.message || t('auth.faceNotRecognized'))
         error.response = { status: 403, data: { ...res.data, code: res.data?.code || 'IDENTITY_FAILED' } }
         throw error
       }
+
       setLivenessState('face_recognized')
       setMsg({ type: 'success', text: t('auth.success') })
       setVoter({ id: res.data.voter_id, name: res.data.voter_name })
@@ -168,6 +173,7 @@ export default function Vote({ mode = 'auth' }) {
       setActiveChallenge('')
       const data = e.response?.data
       const code = data?.code
+
       if (e.code === 'CAMERA_CAPTURE_ERROR' || !e.response || e.response.status >= 500 || code?.includes('SERVICE') || code === 'AI_ERROR') {
         setLivenessState('service_error')
       } else if (code === 'ALREADY_VOTED') {
@@ -176,20 +182,21 @@ export default function Vote({ mode = 'auth' }) {
         setLivenessState('not_eligible')
       } else if (code === 'VOTER_NOT_FOUND') {
         setLivenessState('voter_not_found')
-      } else if (verificationStage === 'identity' || data?.liveness_passed === true) {
-        setLivenessState('identity_verification_failed')
-      } else if (e.code === 'CHALLENGE_INVALID') {
+      } else if (e.code === 'CHALLENGE_INVALID' || code?.includes('LIVENESS')) {
         setLivenessState('liveness_failed')
+      } else if (data?.liveness_passed === true) {
+        setLivenessState('identity_verification_failed')
       } else {
         setLivenessState('liveness_failed')
       }
+
       const knownError = code && t(`err.${code}`) !== `err.${code}` ? t(`err.${code}`) : null
-      const errorMessage = e.code === 'CHALLENGE_INVALID' || e.code === 'CAMERA_CAPTURE_ERROR'
-        ? e.message
-        : apiError(e, t).message
+      const errorMessage = e.code === 'CAMERA_CAPTURE_ERROR' || e.code === 'CHALLENGE_INVALID' ? e.message : apiError(e, t).message
       fail(knownError || data?.message || errorMessage)
     }
-    busy.current = false; setLoading(false)
+
+    busy.current = false
+    setLoading(false)
   }
 
   const castVote = async () => {
@@ -211,7 +218,7 @@ export default function Vote({ mode = 'auth' }) {
     busy.current = false; setLoading(false)
   }
 
-  if ((mode === 'vote' && (!voter || !token)) || (mode === 'auth' && !pendingId)) return <Navigate to="/voter/login" replace />
+  if (mode === 'vote' && (!voter || !token)) return <Navigate to="/voter/authenticate" replace />
 
   const closed = election && election.open === false
   const authStatusText = msg?.text || [

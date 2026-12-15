@@ -5,7 +5,7 @@ const axios = require('axios');
 // (validateStatus) so the Node routes can forward Python's error message/code.
 const ai = axios.create({
     baseURL: process.env.PYTHON_AI_URL || 'http://localhost:5001',
-    timeout: 30000,
+    timeout: 60000,
     headers: { 'X-Internal-Key': process.env.INTERNAL_API_KEY || '' },
     validateStatus: () => true
 });

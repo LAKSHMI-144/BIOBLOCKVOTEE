@@ -58,11 +58,13 @@ async function consumeChallenge(db, tokenHash, voterId) {
     const connection = await db.getConnection();
     try {
         await connection.beginTransaction();
+        const whereVoter = voterId == null ? 'voter_id IS NULL' : 'voter_id = ?'
+        const params = voterId == null ? [tokenHash] : [tokenHash, voterId]
         const [rows] = await connection.query(
             `SELECT actions FROM liveness_challenges
-             WHERE token_hash = ? AND voter_id = ? AND consumed_at IS NULL AND expires_at > NOW()
+             WHERE token_hash = ? AND ${whereVoter} AND consumed_at IS NULL AND expires_at > NOW()
              FOR UPDATE`,
-            [tokenHash, voterId]
+            params
         );
         if (!rows.length) {
             await connection.rollback();
@@ -92,12 +94,16 @@ async function consumeChallenge(db, tokenHash, voterId) {
 async function storeLivenessPass(db, challengeHash, voterId, verificationTokenHash, identityFrameHash) {
     if (![challengeHash, verificationTokenHash, identityFrameHash].every(value => HASH_RE.test(value || '')))
         return false;
+    const whereVoter = voterId == null ? 'voter_id IS NULL' : 'voter_id = ?'
+    const params = voterId == null
+        ? [verificationTokenHash, identityFrameHash, challengeHash]
+        : [verificationTokenHash, identityFrameHash, challengeHash, voterId]
     const [result] = await db.query(
         `UPDATE liveness_challenges
          SET verification_token_hash = ?, identity_frame_hash = ?, liveness_passed_at = NOW()
-         WHERE token_hash = ? AND voter_id = ? AND consumed_at IS NOT NULL
+         WHERE token_hash = ? AND ${whereVoter} AND consumed_at IS NOT NULL
            AND expires_at > NOW() AND verification_token_hash IS NULL`,
-        [verificationTokenHash, identityFrameHash, challengeHash, voterId]
+        params
     );
     return result.affectedRows === 1;
 }
@@ -108,13 +114,15 @@ async function consumeLivenessPass(db, verificationTokenHash, voterId, image) {
     const connection = await db.getConnection();
     try {
         await connection.beginTransaction();
+        const whereVoter = voterId == null ? 'voter_id IS NULL' : 'voter_id = ?'
+        const params = voterId == null ? [verificationTokenHash] : [verificationTokenHash, voterId]
         const [rows] = await connection.query(
             `SELECT identity_frame_hash FROM liveness_challenges
-             WHERE verification_token_hash = ? AND voter_id = ?
+             WHERE verification_token_hash = ? AND ${whereVoter}
                AND liveness_passed_at IS NOT NULL AND expires_at > NOW()
                AND identity_consumed_at IS NULL
              FOR UPDATE`,
-            [verificationTokenHash, voterId]
+            params
         );
         if (!rows.length || !HASH_RE.test(rows[0].identity_frame_hash || '')) {
             await connection.rollback();

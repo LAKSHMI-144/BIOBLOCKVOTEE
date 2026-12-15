@@ -207,28 +207,14 @@ router.post('/register-face', rateLimit('register-face', 20, 15 * 60 * 1000), re
 });
 
 router.post('/liveness-challenge', rateLimit('liveness-challenge', 20, 10 * 60 * 1000), async (req, res) => {
-    const voterId = String(req.body?.voter_id ?? '').trim().toUpperCase();
-    if (!VOTER_ID_RE.test(voterId))
-        return fail(res, 400, 'Enter a valid Voter ID.', { code: 'ID_FORMAT' });
     try {
-        const [rows] = await db.query(
-            'SELECT is_eligible, has_voted, face_encoding IS NOT NULL AS has_face FROM voters WHERE voter_id = ?',
-            [voterId]
-        );
-        if (!rows.length || !rows[0].has_face)
-            return fail(res, 404, 'Voter ID or face registration was not found.', { code: 'VOTER_NOT_FOUND' });
-        if (!rows[0].is_eligible)
-            return fail(res, 403, 'This voter is not eligible to vote.', { code: 'NOT_ELIGIBLE' });
-        if (rows[0].has_voted)
-            return fail(res, 409, 'This voter has already voted.', { code: 'ALREADY_VOTED' });
-
         await db.query(
             'DELETE FROM liveness_challenges WHERE expires_at < DATE_SUB(NOW(), INTERVAL 1 DAY)'
         );
         const challenge = liveness.createChallenge();
         await db.query(
-            'INSERT INTO liveness_challenges (token_hash, voter_id, actions, expires_at) VALUES (?, ?, ?, ?)',
-            [liveness.hashChallengeToken(challenge.token), voterId, JSON.stringify(challenge.actions), new Date(Date.now() + 90 * 1000)]
+            'INSERT INTO liveness_challenges (token_hash, voter_id, actions, expires_at) VALUES (?, NULL, ?, ?) ',
+            [liveness.hashChallengeToken(challenge.token), JSON.stringify(challenge.actions), new Date(Date.now() + 90 * 1000)]
         );
         res.set('Cache-Control', 'no-store');
         res.json({
@@ -245,24 +231,21 @@ router.post('/liveness-challenge', rateLimit('liveness-challenge', 20, 10 * 60 *
 });
 
 router.post('/check-liveness', rateLimit('check-liveness', 20, 10 * 60 * 1000), async (req, res) => {
-    const { challenge_token: challengeToken, frames, voter_id: claimed } = req.body || {};
-    const typed = String(claimed ?? '').trim().toUpperCase();
+    const { challenge_token: challengeToken, frames } = req.body || {};
     const tokenHash = liveness.hashChallengeToken(challengeToken);
-    if (!VOTER_ID_RE.test(typed))
-        return fail(res, 400, 'Enter a valid Voter ID.', { code: 'ID_FORMAT' });
     if (!tokenHash || !liveness.validateFrames(frames))
         return fail(res, 400, 'The camera challenge data is invalid. Start again.', { code: 'INVALID_LIVENESS_DATA' });
 
     try {
-        const actions = await liveness.consumeChallenge(db, tokenHash, typed);
+        const actions = await liveness.consumeChallenge(db, tokenHash, null);
         if (!actions) {
-            await audit(typed, 'AUTH_FAILED:LIVENESS_CHALLENGE_INVALID');
+            await audit(null, 'AUTH_FAILED:LIVENESS_CHALLENGE_INVALID');
             return fail(res, 401, 'The camera challenge expired or was already used. Start again.', { code: 'LIVENESS_CHALLENGE_INVALID' });
         }
 
         const liveRes = await ai.post('/liveness-check', { frames, actions }, { timeout: 90000 });
         if (liveRes.status >= 500 || liveRes.status === 403) {
-            await audit(typed, 'AUTH_FAILED:LIVENESS_SERVICE_ERROR');
+            await audit(null, 'AUTH_FAILED:LIVENESS_SERVICE_ERROR');
             return fail(res, 503, 'Liveness verification is temporarily unavailable.', { code: 'LIVENESS_SERVICE_ERROR' });
         }
         const identityFrameIndex = liveRes.data?.identity_frame_index;
@@ -270,7 +253,7 @@ router.post('/check-liveness', rateLimit('check-liveness', 20, 10 * 60 * 1000), 
             !liveRes.data?.success
             || !liveness.isIdentityFrameIndex(identityFrameIndex, frames.length)
         ) {
-            await audit(typed, `AUTH_FAILED:${liveRes.data?.code || 'LIVENESS_FAILED'}`);
+            await audit(null, `AUTH_FAILED:${liveRes.data?.code || 'LIVENESS_FAILED'}`);
             return res.status(403).json({
                 success: false,
                 code: liveRes.data?.code || 'LIVENESS_FAILED',
@@ -281,12 +264,12 @@ router.post('/check-liveness', rateLimit('check-liveness', 20, 10 * 60 * 1000), 
         const saved = await liveness.storeLivenessPass(
             db,
             tokenHash,
-            typed,
+            null,
             liveness.hashChallengeToken(verificationToken),
             liveness.hashFrame(frames[identityFrameIndex])
         );
         if (!saved) {
-            await audit(typed, 'AUTH_FAILED:LIVENESS_PROOF_STORE_FAILED');
+            await audit(null, 'AUTH_FAILED:LIVENESS_PROOF_STORE_FAILED');
             return fail(res, 401, 'The camera verification expired. Start again.', { code: 'LIVENESS_CHALLENGE_INVALID' });
         }
         res.set('Cache-Control', 'no-store');
@@ -298,30 +281,58 @@ router.post('/check-liveness', rateLimit('check-liveness', 20, 10 * 60 * 1000), 
         });
     } catch (e) {
         console.error('liveness verification error:', e.message);
-        await audit(typed, 'AUTH_FAILED:LIVENESS_UNAVAILABLE');
+        await audit(null, 'AUTH_FAILED:LIVENESS_UNAVAILABLE');
         return fail(res, 503, 'Liveness verification is unavailable. Check the camera service and try again.', {
             code: 'LIVENESS_SERVICE_ERROR'
         });
     }
 });
 
-// The one-use liveness proof is bound to the exact frontal frame from the challenge before ArcFace can issue a voter session.
+// Direct face authentication: the AI identifies the registered voter from the captured frame.
 router.post('/authenticate', rateLimit('authenticate', 30, 10 * 60 * 1000), async (req, res) => {
     const { liveness_token: livenessToken, image, voter_id: claimed } = req.body || {};
-    const typed = String(claimed ?? '').trim().toUpperCase();
+    let typed = String(claimed ?? '').trim().toUpperCase();
     const verificationHash = liveness.hashChallengeToken(livenessToken);
-    if (!VOTER_ID_RE.test(typed))
+
+    if (typed && !VOTER_ID_RE.test(typed))
         return fail(res, 400, 'Enter a valid Voter ID.', { code: 'ID_FORMAT' });
     if (!verificationHash || !validImage(image))
-        return fail(res, 400, 'The face verification data is invalid. Start again.', { code: 'INVALID_LIVENESS_DATA' });
+        return fail(res, 400, 'Complete the live camera challenge before face authentication.', { code: 'INVALID_LIVENESS_DATA' });
 
     let livenessPassed = false;
     try {
-        livenessPassed = await liveness.consumeLivenessPass(db, verificationHash, typed, image);
+        livenessPassed = await liveness.consumeLivenessPass(db, verificationHash, null, image);
         if (!livenessPassed) {
-            await audit(typed, 'AUTH_FAILED:LIVENESS_PROOF_INVALID');
+            await audit(typed || null, 'AUTH_FAILED:LIVENESS_PROOF_INVALID');
             return fail(res, 401, 'Face verification expired or the camera frame changed. Start again.', {
                 code: 'LIVENESS_CHALLENGE_INVALID'
+            });
+        }
+
+        const aiRes = await ai.post('/authenticate', { image });
+        if (aiRes.status >= 500 || aiRes.status === 403) {
+            await audit(typed || null, 'AUTH_FAILED:AI_ERROR');
+            return fail(res, 503, 'Authentication service error. Please try again.', {
+                code: 'AI_ERROR', liveness_passed: true
+            });
+        }
+        if (!aiRes.data.success) {
+            await audit(typed || null, `AUTH_FAILED:${aiRes.data.code || 'NOT_RECOGNIZED'}`);
+            return res.status(403).json({
+                ...aiRes.data,
+                code: aiRes.data.code || 'IDENTITY_FAILED',
+                liveness_passed: true
+            });
+        }
+
+        const { voter_id, voter_name, has_voted } = aiRes.data;
+        typed = String(voter_id).toUpperCase();
+
+        if (claimed && typed !== String(claimed).trim().toUpperCase()) {
+            await audit(voter_id, 'AUTH_ID_MISMATCH');
+            return res.status(403).json({
+                success: false, code: 'ID_MISMATCH', liveness_passed: true,
+                message: 'The verified face does not match the Voter ID you entered.'
             });
         }
 
@@ -337,49 +348,17 @@ router.post('/authenticate', rateLimit('authenticate', 30, 10 * 60 * 1000), asyn
             return fail(res, 403, 'This voter is not eligible to vote.', {
                 code: 'NOT_ELIGIBLE', liveness_passed: true
             });
-        if (voterRows[0].has_voted)
+        if (voterRows[0].has_voted || has_voted)
             return fail(res, 409, 'This voter has already voted.', {
                 code: 'ALREADY_VOTED', liveness_passed: true
             });
 
-        const aiRes = await ai.post('/authenticate', { image });
-        if (aiRes.status >= 500 || aiRes.status === 403) {
-            await audit(typed, 'AUTH_FAILED:AI_ERROR');
-            return fail(res, 503, 'Authentication service error. Please try again.', {
-                code: 'AI_ERROR', liveness_passed: true
-            });
-        }
-        if (!aiRes.data.success) {
-            await audit(typed, `AUTH_FAILED:${aiRes.data.code || 'NOT_RECOGNIZED'}`);
-            return res.status(403).json({
-                ...aiRes.data,
-                code: aiRes.data.code || 'IDENTITY_FAILED',
-                liveness_passed: true
-            });
-        }
-        const { voter_id, voter_name, has_voted } = aiRes.data;
-        if (typed !== String(voter_id).toUpperCase()) {
-            await audit(voter_id, 'AUTH_ID_MISMATCH');
-            return res.status(403).json({
-                success: false, code: 'ID_MISMATCH', liveness_passed: true,
-                message: 'The verified face does not match the Voter ID you entered.'
-            });
-        }
-        if (has_voted) {
-            await audit(voter_id, 'DUPLICATE_ATTEMPT');
-            return res.status(409).json({
-                success: false, already_voted: true, code: 'ALREADY_VOTED',
-                liveness_passed: true, message: `${voter_name} has already voted!`
-            });
-        }
-        if (!liveness.isVerificationComplete(livenessPassed, aiRes.data.success))
-            return fail(res, 403, 'Both camera liveness and face identity verification are required.', { code: 'VERIFICATION_REQUIRED' });
         await audit(voter_id, 'AUTHENTICATED');
         res.set('Cache-Control', 'no-store');
         res.json({ ...aiRes.data, liveness_passed: true, session_token: tokens.signVoter(voter_id) });
     } catch (e) {
         console.error('authenticate error:', e.message);
-        await audit(typed, 'AUTH_FAILED:AI_UNAVAILABLE');
+        await audit(typed || null, 'AUTH_FAILED:AI_UNAVAILABLE');
         fail(res, 503, 'Authentication service is unavailable. Please try again.', {
             code: 'AI_ERROR',
             liveness_passed: livenessPassed

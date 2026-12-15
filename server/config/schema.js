@@ -56,7 +56,7 @@ const TABLES = {
         sends INT NOT NULL DEFAULT 0, last_sent_at DATETIME NULL, verified_at DATETIME NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, UNIQUE KEY uq_idv_voter (voter_id))`,
     liveness_challenges: `CREATE TABLE IF NOT EXISTS liveness_challenges (
-        token_hash CHAR(64) PRIMARY KEY, voter_id VARCHAR(20) NOT NULL,
+        token_hash CHAR(64) PRIMARY KEY, voter_id VARCHAR(20) NULL,
         actions JSON NOT NULL, expires_at DATETIME NOT NULL, consumed_at DATETIME NULL,
         verification_token_hash CHAR(64) NULL, identity_frame_hash CHAR(64) NULL,
         liveness_passed_at DATETIME NULL, identity_consumed_at DATETIME NULL,
@@ -94,6 +94,14 @@ async function ensureSchema() {
         ['liveness_challenges', 'identity_consumed_at', 'DATETIME NULL']
     ];
     for (const [t, c, def] of cols) if (!(await hasColumn(t, c))) { await db.query(`ALTER TABLE \`${t}\` ADD COLUMN \`${c}\` ${def}`); done.push(`+ ${t}.${c}`); }
+
+    const [[livenessVoterColumn]] = await db.query(
+        "SELECT IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='liveness_challenges' AND COLUMN_NAME='voter_id'"
+    );
+    if (livenessVoterColumn?.IS_NULLABLE === 'NO') {
+        await db.query('ALTER TABLE liveness_challenges MODIFY COLUMN voter_id VARCHAR(20) NULL');
+        done.push('+ liveness_challenges.voter_id nullable');
+    }
 
     const idx = [
         ['candidates', 'idx_candidates_election', 'election_id'],
