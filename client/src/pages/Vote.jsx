@@ -99,7 +99,7 @@ export default function Vote({ mode = 'auth' }) {
       const challengeRes = await axios.post(`${API}/voters/liveness-challenge`)
       const { challenge_token: challengeToken, actions, frame_count: frameCount } = challengeRes.data
       const challengeAction = actions?.[0]
-      if (!challengeToken || !Array.isArray(actions) || actions.length !== 1 || !['blink', 'turn_left', 'turn_right'].includes(challengeAction) || ![16, 24].includes(frameCount)) {
+      if (!challengeToken || !Array.isArray(actions) || actions.length !== 1 || !['blink', 'turn_left', 'turn_right'].includes(challengeAction) || ![12, 16, 24].includes(frameCount)) {
         const error = new Error(t('auth.challengeInvalid'))
         error.code = 'CHALLENGE_INVALID'
         throw error
@@ -116,17 +116,17 @@ export default function Vote({ mode = 'auth' }) {
         frames.push(screenshot.split(',')[1])
       }
       capture()
-      await delay(100)
+      await delay(80)
       capture()
       setActiveChallenge(challengeAction)
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
       for (let frame = 0; frame < frameCount - 4; frame += 1) {
-        await delay(240)
+        await delay(130)
         capture()
       }
-      await delay(200)
+      await delay(120)
       capture()
-      await delay(100)
+      await delay(80)
       capture()
 
       if (frames.length !== frameCount) {
@@ -148,7 +148,7 @@ export default function Vote({ mode = 'auth' }) {
 
       setActiveChallenge('')
       setLivenessState('liveness_passed')
-      await delay(120)
+      await delay(450)
       setLivenessState('recognizing_face')
 
       const res = await axios.post(`${API}/voters/authenticate`, {
@@ -167,7 +167,7 @@ export default function Vote({ mode = 'auth' }) {
       setVoter({ id: res.data.voter_id, name: res.data.voter_name })
       setToken(res.data.session_token)
       stopCamera()
-      await delay(250)
+      await delay(700)
       nav('/voter/dashboard')
     } catch (e) {
       setActiveChallenge('')
@@ -235,9 +235,10 @@ export default function Vote({ mode = 'auth' }) {
             key={cameraKey}
             ref={webcamRef}
             screenshotFormat="image/jpeg"
-            screenshotQuality={0.65}
+            screenshotQuality={0.6}
+            screenshotWidth={480}
             width={300}
-            videoConstraints={{ facingMode: 'user' }}
+            videoConstraints={{ facingMode: 'user', width: 640, height: 480 }}
             className="webcam"
             onUserMedia={stream => {
               streamRef.current = stream

@@ -47,9 +47,26 @@ def get_engine():
             if _app is None:
                 from insightface.app import FaceAnalysis
                 engine = FaceAnalysis(name=MODEL_NAME, providers=["CPUExecutionProvider"])
-                engine.prepare(ctx_id=-1, det_size=(640, 640))
+                det = int(os.getenv("FACE_DET_SIZE", "320"))
+                engine.prepare(ctx_id=-1, det_size=(det, det))
                 _app = engine
     return _app
+
+
+def _detect_and_embed(img):
+    """Detection + recognition only. engine.get() also runs the 3D/2D landmark and gender-age
+    models, which authentication and registration never use and which dominate the latency."""
+    from insightface.app.common import Face
+    engine = get_engine()
+    bboxes, keypoints = engine.det_model.detect(img, max_num=0)
+    faces = []
+    for i in range(len(bboxes)):
+        face = Face(bbox=bboxes[i, :4], kps=keypoints[i] if keypoints is not None else None,
+                    det_score=bboxes[i, 4])
+        if face.kps is not None:
+            engine.models["recognition"].get(img, face)
+            faces.append(face)
+    return faces
 
 
 def decode_image(b64_string):
@@ -76,7 +93,7 @@ def analyze_image(b64_string):
     """
     img = decode_image(b64_string)
     h, w = img.shape[:2]
-    faces = get_engine().get(img)
+    faces = _detect_and_embed(img)
 
     faces = [f for f in faces
              if f.det_score >= 0.5 and (f.bbox[2] - f.bbox[0]) >= OTHER_FACE_MIN_RATIO * w]

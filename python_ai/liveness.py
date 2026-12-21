@@ -13,8 +13,8 @@ from face_module import FaceError, decode_image, get_engine
 
 log = logging.getLogger("blockbiovote-ai.liveness")
 
-FRAME_COUNT = 16
-SUPPORTED_FRAME_COUNTS = {FRAME_COUNT, 24}
+FRAME_COUNT = 12
+SUPPORTED_FRAME_COUNTS = {FRAME_COUNT, 16, 24}
 MAX_FRAME_CHARS = 512 * 1024
 MAX_TOTAL_FRAME_CHARS = 8 * 1024 * 1024
 MIN_LIVE_SCORE = 0.60
@@ -22,6 +22,9 @@ TARGET_LIVE_SCORE = 0.80
 MIN_TARGET_SCORE_RATIO = 0.70
 MIN_FACE_SIMILARITY = 0.50
 MIN_HEAD_TURN_DELTA = 0.08
+# Head-turn ratio from the 5 detector keypoints (pupil-to-pupil distance, about 1.4x narrower than
+# the eye-corner distance used by the 68-point ratio), so the equivalent delta is larger.
+KPS_HEAD_TURN_DELTA = 0.10
 MODEL_SHA256 = "87a9ac1dbb16a61eec212957e5095e62a8769c1e188af9b0198f253302c4afdb"
 DESTINATION_LANDMARKS = np.array(
     [[32.03, 38.06], [47.89, 37.98], [40.01, 47.08],
@@ -159,6 +162,17 @@ def _head_turn_measure(points):
     return float((landmarks[30, 0] - eye_midpoint[0]) / eye_width)
 
 
+def _kps_head_turn(kps):
+    kps = np.asarray(kps, dtype=np.float64)
+    eye_width = float(np.linalg.norm(kps[1] - kps[0]))
+    if eye_width < 1:
+        raise LivenessError(
+            "LANDMARKS_UNAVAILABLE",
+            "Face landmarks could not be read. Face the camera and try again.",
+        )
+    return float((kps[2, 0] - (kps[0, 0] + kps[1, 0]) / 2) / eye_width)
+
+
 def _cosine(left, right):
     left = np.asarray(left, dtype=np.float32)
     right = np.asarray(right, dtype=np.float32)
@@ -196,7 +210,7 @@ def _validate_actions(actions):
         raise LivenessError("INVALID_CHALLENGE", "The liveness challenge is invalid.")
 
 
-def validate_observations(observations, actions):
+def validate_observations(observations, actions, turn_delta=MIN_HEAD_TURN_DELTA):
     """Validate one randomized facial action, face consistency and PAD scores."""
     _validate_actions(actions)
     if len(observations) not in SUPPORTED_FRAME_COUNTS:
@@ -274,7 +288,7 @@ def validate_observations(observations, actions):
     turned_frames = [
         item["head_turn"] - baseline_turn
         for item in prompted_frames
-        if direction * (item["head_turn"] - baseline_turn) >= MIN_HEAD_TURN_DELTA
+        if direction * (item["head_turn"] - baseline_turn) >= turn_delta
     ]
     if len(turned_frames) < 2:
         code = "TURN_LEFT_NOT_DETECTED" if direction > 0 else "TURN_RIGHT_NOT_DETECTED"
@@ -297,15 +311,14 @@ def verify_liveness(frames, actions):
     anti_spoof = _get_model()
     from insightface.app.common import Face
 
+    # Head-turn challenges (the login default) need only the detector's 5 keypoints, so the slow
+    # 68-point landmark model is skipped. Blink still needs the 68 landmarks for the eye ratio.
+    use_landmarks = actions[0] == "blink"
     observations = []
     frame_count = len(frames)
-    embedding_indices = {
-        0,
-        frame_count // 4,
-        frame_count // 2,
-        (frame_count * 3) // 4,
-        frame_count - 1,
-    }
+    embedding_indices = {0, frame_count // 2, frame_count - 1}
+    if use_landmarks:
+        embedding_indices |= {frame_count // 4, (frame_count * 3) // 4}
     for index, encoded in enumerate(frames):
         try:
             image = decode_image(encoded)
@@ -329,8 +342,19 @@ def verify_liveness(frames, actions):
             kps=keypoints[0],
             det_score=bboxes[0, 4],
         )
-        engine.models["landmark_3d_68"].get(image, face)
-        landmarks = _validate_face_observation(face)
+        if use_landmarks:
+            engine.models["landmark_3d_68"].get(image, face)
+            landmarks = _validate_face_observation(face)
+            eye_ratio = _eye_aspect_ratio(landmarks)
+            head_turn = _head_turn_measure(landmarks)
+        else:
+            if face.det_score < 0.60:
+                raise LivenessError(
+                    "LOW_CONFIDENCE",
+                    "Your face was not clear enough. Move closer and improve the lighting.",
+                )
+            eye_ratio = 0.0
+            head_turn = _kps_head_turn(face.kps)
         score = _score_live(anti_spoof, image, face.kps)
         embedding = None
         if index in embedding_indices:
@@ -338,13 +362,16 @@ def verify_liveness(frames, actions):
             embedding = face.normed_embedding
         observations.append({
             "live_score": score,
-            "eye_ratio": _eye_aspect_ratio(landmarks),
-            "head_turn": _head_turn_measure(landmarks),
+            "eye_ratio": eye_ratio,
+            "head_turn": head_turn,
             "embedding": embedding,
         })
 
     try:
-        validate_observations(observations, actions)
+        validate_observations(
+            observations, actions,
+            turn_delta=MIN_HEAD_TURN_DELTA if use_landmarks else KPS_HEAD_TURN_DELTA,
+        )
     except LivenessError:
         raise
     except Exception as error:

@@ -192,6 +192,14 @@ if __name__ == "__main__":
         raise SystemExit("INTERNAL_API_KEY is not set (see python_ai/.env.example)")
     check_config()
     log.info("Loading face models (first run downloads them, ~300 MB)...")
-    get_engine()
+    engine = get_engine()
+    try:  # warm up so the first voter login is not slow
+        import numpy as np
+        from liveness import _get_model
+        engine.det_model.detect(np.zeros((240, 320, 3), dtype=np.uint8), max_num=0)
+        _get_model()
+        log.info("Face and liveness models warmed up")
+    except Exception as error:
+        log.warning("Warm-up skipped: %s", error)
     app.run(host="127.0.0.1", port=int(os.getenv("PORT", "5001")),
             debug=os.getenv("FLASK_DEBUG", "0") == "1")

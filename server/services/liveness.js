@@ -1,8 +1,9 @@
 const crypto = require('crypto');
 
-const FRAME_COUNT = 16;
-const SUPPORTED_FRAME_COUNTS = new Set([FRAME_COUNT, 24]);
-const ACTIONS = ['blink', 'turn_left', 'turn_right'];
+const FRAME_COUNT = 12;
+const SUPPORTED_FRAME_COUNTS = new Set([FRAME_COUNT, 16, 24]);
+// Blink is still accepted by the validators, but login only issues the faster head-turn challenges.
+const ACTIONS = ['turn_left', 'turn_right'];
 const MAX_FRAME_CHARS = 512 * 1024;
 const MAX_TOTAL_FRAME_CHARS = 8 * 1024 * 1024;
 const FRAME_RE = /^[A-Za-z0-9+/]+={0,2}$/;
