@@ -160,7 +160,6 @@ export default function Register() {
   }
 
   const capture = useCallback(async () => {
-    if (!livenessToken) return say('error', 'Complete the live-face challenge before capturing registration images.')
     if (busy.current) return
     if (images.length >= MAX_IMAGES) return
     const shot = webcamRef.current?.getScreenshot()
@@ -170,11 +169,11 @@ export default function Register() {
     if (!r) return
     if (r.error) return setFaceStatus(r.error.message)
     setImages(p => [...p, b64]); setFaceStatus(t('face.detected')); say('success', t('face.accepted', { n: images.length + 1 }))
-  }, [images, t, livenessToken])  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [images, t])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const submitFace = async () => {
     if (images.length < MIN_IMAGES) return say('error', t('face.needMore', { min: MIN_IMAGES }))
-    const r = await run(t('reg.processing'), () => axios.post(`${API}/voters/register-face`, { liveness_token: livenessToken, liveness_frame: livenessFrame, images }, bearer(regToken.get())))
+    const r = await run(t('reg.processing'), () => axios.post(`${API}/voters/register-face`, { images }, bearer(regToken.get())))
     if (!r) return
     setImages([])                                   // captures are never kept after a try
     if (r.error) { setLivenessToken(''); setLivenessFrame(''); if (r.error.code === 'REG_SESSION') setStep(1); return }
@@ -277,7 +276,6 @@ export default function Register() {
               {['face.i1', 'face.i2', 'face.i3', 'face.i4', 'face.i5'].map(k => <li key={k}>{t(k)}</li>)}
               <li>{t('face.i6', { min: MIN_IMAGES })}</li>
             </ol>
-            <p className="hint">{livenessToken ? 'Live-face check passed.' : 'Complete the live-face check first.'}</p>
             <p className="hint">Your voter ID will be generated automatically.</p>
             {activeChallenge && <p className="prompt">{activeChallenge === 'blink' ? 'Blink now.' : activeChallenge === 'turn_left' ? 'Turn your head slightly left now.' : 'Turn your head slightly right now.'}</p>}
             <p className="prompt">{images.length < MAX_IMAGES ? t(`face.prompt${images.length + 1}`) : t('face.allCaptured')}</p>
@@ -288,8 +286,7 @@ export default function Register() {
             <div className="dots">{Array.from({ length: MAX_IMAGES }).map((_, i) => <div key={i} className={`dot ${i < images.length ? 'filled' : ''}`} />)}</div>
             <p className="hint">{t('face.progress', { n: images.length, min: MIN_IMAGES, max: MAX_IMAGES })}</p>
             <div className="btn-row">
-              {!livenessToken && <button type="button" className="btn primary" onClick={runRegistrationLiveness} disabled={!!loading || !cameraReady}>Start live-face check</button>}
-              <button type="button" className="btn danger" onClick={capture} disabled={!!loading || !cameraReady || !livenessToken || images.length >= MAX_IMAGES}>📸 {t('face.capture')}</button>
+              <button type="button" className="btn danger" onClick={capture} disabled={!!loading || !cameraReady || images.length >= MAX_IMAGES}>📸 {t('face.capture')}</button>
               <button type="button" className="btn secondary" onClick={() => { setImages([]); setFaceStatus(''); say(null) }} disabled={!!loading || images.length === 0}>↺ {t('face.retake')}</button>
               <button type="button" className="btn primary" onClick={submitFace} disabled={!!loading || images.length < MIN_IMAGES}>{loading === t('reg.processing') ? t('reg.processing') : t('face.register')}</button>
               <button type="button" className="btn secondary" disabled={!!loading} onClick={() => { say(null); setStep(identityOn ? 2 : 1) }}>{t('common.back')}</button>
