@@ -277,7 +277,8 @@ router.post('/check-liveness', rateLimit('check-liveness', 20, 10 * 60 * 1000), 
             success: true,
             liveness_passed: true,
             liveness_token: verificationToken,
-            identity_frame_index: identityFrameIndex
+            identity_frame_index: identityFrameIndex,
+            elapsed_ms: Number.isFinite(liveRes.data?.elapsed_ms) ? liveRes.data.elapsed_ms : undefined
         });
     } catch (e) {
         console.error('liveness verification error:', e.message);

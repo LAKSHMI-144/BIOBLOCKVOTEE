@@ -34,6 +34,7 @@ export default function Vote({ mode = 'auth' }) {
   const [cameraKey, setCameraKey] = useState(0)
   const [activeChallenge, setActiveChallenge] = useState('')
   const [elapsed, setElapsed] = useState(null)
+  const [liveMs, setLiveMs] = useState(null)
 
   useEffect(() => () => {
     const stream = streamRef.current
@@ -126,7 +127,7 @@ export default function Vote({ mode = 'auth' }) {
       setActiveChallenge(challengeAction)
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
       for (let frame = 0; frame < frameCount - 4; frame += 1) {
-        await delay(130)
+        await delay(270)
         capture()
       }
       await delay(120)
@@ -152,6 +153,7 @@ export default function Vote({ mode = 'auth' }) {
       }
 
       setActiveChallenge('')
+      if (liveRes.data?.elapsed_ms) setLiveMs((liveRes.data.elapsed_ms / 1000).toFixed(1))
       setLivenessState('liveness_passed')
       await delay(250)
       setLivenessState('recognizing_face')
@@ -276,7 +278,7 @@ export default function Vote({ mode = 'auth' }) {
           <ul className="auth-steps" style={{ listStyle: 'none', padding: 0, margin: '10px 0', textAlign: 'left', fontSize: 15, lineHeight: 1.9 }}>
             {[
               [t('auth.step.face'), livenessDone ? 'done' : livenessState === 'checking_liveness' ? 'run' : 'wait'],
-              [t('auth.step.liveness'), livenessDone ? 'done' : livenessState === 'checking_liveness' ? 'run' : 'wait'],
+              [t('auth.step.liveness') + (livenessDone && liveMs ? ` (${liveMs} s)` : ''), livenessDone ? 'done' : livenessState === 'checking_liveness' ? 'run' : 'wait'],
               [t('auth.step.recognition'), livenessState === 'face_recognized' ? 'done' : livenessState === 'recognizing_face' ? 'run' : 'wait']
             ].map(([label, state]) => (
               <li key={label} style={{ color: state === 'done' ? '#3ddc84' : state === 'run' ? '#ffd24d' : '#8a97a6' }}>

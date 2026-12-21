@@ -319,6 +319,7 @@ def verify_liveness(frames, actions):
     ) or sum(len(frame) for frame in frames) > MAX_TOTAL_FRAME_CHARS:
         raise LivenessError("INVALID_FRAMES", "The camera frames are invalid or too large.")
 
+    started = time.time()
     engine = get_engine()
     anti_spoof = _get_model()
     from insightface.app.common import Face
@@ -383,7 +384,6 @@ def verify_liveness(frames, actions):
         }
 
     workers = max(1, min(4, os.cpu_count() or 2))
-    started = time.time()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         observations = list(pool.map(process, range(frame_count)))
     log.info("Liveness frames processed in %.2fs (%d frames, %d workers)",
@@ -400,4 +400,5 @@ def verify_liveness(frames, actions):
         log.exception("Liveness sequence validation failed")
         raise RuntimeError("Liveness sequence validation failed") from error
 
-    return {"success": True, "identity_frame_index": 0}
+    return {"success": True, "identity_frame_index": 0,
+            "elapsed_ms": int((time.time() - started) * 1000)}
