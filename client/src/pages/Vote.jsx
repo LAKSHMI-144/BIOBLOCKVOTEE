@@ -32,6 +32,7 @@ export default function Vote({ mode = 'auth' }) {
   const [livenessState, setLivenessState] = useState('camera_waiting')
   const [cameraKey, setCameraKey] = useState(0)
   const [activeChallenge, setActiveChallenge] = useState('')
+  const [elapsed, setElapsed] = useState(null)
 
   useEffect(() => () => {
     const stream = streamRef.current
@@ -92,6 +93,8 @@ export default function Vote({ mode = 'auth' }) {
     busy.current = true
     setLoading(true)
     setMsg(null)
+    setElapsed(null)
+    const startedAt = performance.now()
     setActiveChallenge('')
     setLivenessState('checking_liveness')
 
@@ -148,7 +151,7 @@ export default function Vote({ mode = 'auth' }) {
 
       setActiveChallenge('')
       setLivenessState('liveness_passed')
-      await delay(450)
+      await delay(250)
       setLivenessState('recognizing_face')
 
       const res = await axios.post(`${API}/voters/authenticate`, {
@@ -163,11 +166,13 @@ export default function Vote({ mode = 'auth' }) {
       }
 
       setLivenessState('face_recognized')
-      setMsg({ type: 'success', text: t('auth.success') })
+      const seconds = ((performance.now() - startedAt) / 1000).toFixed(1)
+      setElapsed(seconds)
+      setMsg({ type: 'success', text: `${t('auth.success')} (${seconds} s)` })
       setVoter({ id: res.data.voter_id, name: res.data.voter_name })
       setToken(res.data.session_token)
       stopCamera()
-      await delay(700)
+      await delay(500)
       nav('/voter/dashboard')
     } catch (e) {
       setActiveChallenge('')
@@ -221,6 +226,7 @@ export default function Vote({ mode = 'auth' }) {
   if (mode === 'vote' && (!voter || !token)) return <Navigate to="/voter/authenticate" replace />
 
   const closed = election && election.open === false
+  const livenessDone = ['liveness_passed', 'recognizing_face', 'face_recognized'].includes(livenessState)
   const authStatusText = msg?.text || [
     t(`auth.status.${livenessState}`),
     activeChallenge && t(`auth.challenge.${activeChallenge}`)
@@ -259,6 +265,17 @@ export default function Vote({ mode = 'auth' }) {
           <p className={`msg auth-status ${msg?.type || (['liveness_failed', 'identity_verification_failed', 'service_error', 'already_voted', 'not_eligible', 'voter_not_found'].includes(livenessState) ? 'error' : livenessState === 'liveness_passed' || livenessState === 'face_recognized' ? 'success' : 'info')}`} role={msg?.type === 'error' ? 'alert' : 'status'}>
             {authStatusText}
           </p>
+          <ul className="auth-steps" style={{ listStyle: 'none', padding: 0, margin: '10px 0', textAlign: 'left', fontSize: 15, lineHeight: 1.9 }}>
+            {[
+              [t('auth.step.face'), livenessDone ? 'done' : livenessState === 'checking_liveness' ? 'run' : 'wait'],
+              [t('auth.step.liveness'), livenessDone ? 'done' : livenessState === 'checking_liveness' ? 'run' : 'wait'],
+              [t('auth.step.recognition'), livenessState === 'face_recognized' ? 'done' : livenessState === 'recognizing_face' ? 'run' : 'wait']
+            ].map(([label, state]) => (
+              <li key={label} style={{ color: state === 'done' ? '#3ddc84' : state === 'run' ? '#ffd24d' : '#8a97a6' }}>
+                {state === 'done' ? '✅' : state === 'run' ? '⏳' : '○'} {label}
+              </li>
+            ))}
+          </ul>
           <button className="btn primary" style={{ width: '100%', padding: 14, fontSize: 16 }} onClick={msg ? (cameraReady ? authenticate : resetVerification) : authenticate} disabled={loading || (!cameraReady && !msg)}>{loading ? t('auth.verifying') : msg ? t('auth.retry') : `🔐 ${t('auth.verify')}`}</button>
           <button className="btn secondary" onClick={() => nav('/voter/login')} disabled={loading}>{t('common.back')}</button>
         </div>

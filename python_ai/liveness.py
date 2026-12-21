@@ -3,13 +3,15 @@ import hashlib
 import logging
 import os
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
 import onnxruntime
 
-from face_module import FaceError, decode_image, get_engine
+from face_module import FaceError, decode_image, get_engine, remember_faces
 
 log = logging.getLogger("blockbiovote-ai.liveness")
 
@@ -314,12 +316,13 @@ def verify_liveness(frames, actions):
     # Head-turn challenges (the login default) need only the detector's 5 keypoints, so the slow
     # 68-point landmark model is skipped. Blink still needs the 68 landmarks for the eye ratio.
     use_landmarks = actions[0] == "blink"
-    observations = []
     frame_count = len(frames)
-    embedding_indices = {0, frame_count // 2, frame_count - 1}
+    embedding_indices = {0, frame_count - 1}
     if use_landmarks:
-        embedding_indices |= {frame_count // 4, (frame_count * 3) // 4}
-    for index, encoded in enumerate(frames):
+        embedding_indices |= {frame_count // 4, frame_count // 2, (frame_count * 3) // 4}
+
+    def process(index):
+        encoded = frames[index]
         try:
             image = decode_image(encoded)
         except FaceError as error:
@@ -360,12 +363,21 @@ def verify_liveness(frames, actions):
         if index in embedding_indices:
             engine.models["recognition"].get(image, face)
             embedding = face.normed_embedding
-        observations.append({
+            if index == 0:
+                remember_faces(encoded, [face])
+        return {
             "live_score": score,
             "eye_ratio": eye_ratio,
             "head_turn": head_turn,
             "embedding": embedding,
-        })
+        }
+
+    workers = max(1, min(4, os.cpu_count() or 2))
+    started = time.time()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        observations = list(pool.map(process, range(frame_count)))
+    log.info("Liveness frames processed in %.2fs (%d frames, %d workers)",
+             time.time() - started, frame_count, workers)
 
     try:
         validate_observations(

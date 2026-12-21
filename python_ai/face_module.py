@@ -5,8 +5,10 @@ Nothing here writes images to disk: frames are decoded in memory, turned into a
 512-d embedding, and discarded.
 """
 import base64
+import hashlib
 import os
 import threading
+import time
 
 import cv2
 import numpy as np
@@ -53,6 +55,44 @@ def get_engine():
     return _app
 
 
+_FACE_CACHE = {}
+_FACE_CACHE_TTL = 120
+_FACE_CACHE_MAX = 16
+_cache_lock = threading.Lock()
+
+
+def _cache_key(b64_string):
+    if not isinstance(b64_string, str):
+        return None
+    if b64_string.startswith("data:"):
+        b64_string = b64_string.split(",", 1)[-1]
+    return hashlib.sha1(b64_string.encode("ascii", "ignore")).hexdigest()
+
+
+def remember_faces(b64_string, faces):
+    """Liveness already detected and embedded frame 0; keep it so the identity match that follows
+    with the same frame does not repeat the two slowest steps."""
+    key = _cache_key(b64_string)
+    if key is None:
+        return
+    now = time.time()
+    with _cache_lock:
+        for old in [k for k, (stamp, _) in _FACE_CACHE.items() if now - stamp > _FACE_CACHE_TTL]:
+            _FACE_CACHE.pop(old, None)
+        while len(_FACE_CACHE) >= _FACE_CACHE_MAX:
+            _FACE_CACHE.pop(next(iter(_FACE_CACHE)), None)
+        _FACE_CACHE[key] = (now, faces)
+
+
+def _take_cached_faces(b64_string):
+    key = _cache_key(b64_string)
+    with _cache_lock:
+        entry = _FACE_CACHE.pop(key, None) if key else None
+    if entry and time.time() - entry[0] <= _FACE_CACHE_TTL:
+        return entry[1]
+    return None
+
+
 def _detect_and_embed(img):
     """Detection + recognition only. engine.get() also runs the 3D/2D landmark and gender-age
     models, which authentication and registration never use and which dominate the latency."""
@@ -93,7 +133,9 @@ def analyze_image(b64_string):
     """
     img = decode_image(b64_string)
     h, w = img.shape[:2]
-    faces = _detect_and_embed(img)
+    faces = _take_cached_faces(b64_string)
+    if faces is None:
+        faces = _detect_and_embed(img)
 
     faces = [f for f in faces
              if f.det_score >= 0.5 and (f.bbox[2] - f.bbox[0]) >= OTHER_FACE_MIN_RATIO * w]
