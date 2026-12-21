@@ -26,7 +26,10 @@ MIN_FACE_SIMILARITY = 0.50
 MIN_HEAD_TURN_DELTA = 0.08
 # Head-turn ratio from the 5 detector keypoints (pupil-to-pupil distance, about 1.4x narrower than
 # the eye-corner distance used by the 68-point ratio), so the equivalent delta is larger.
-KPS_HEAD_TURN_DELTA = 0.10
+KPS_HEAD_TURN_DELTA = float(os.getenv("LIVENESS_TURN_DELTA", "0.06"))
+# Demo-friendly default: a clear head turn to either side passes, because users often mix up
+# left/right (and mirrored previews). Set LIVENESS_ACCEPT_EITHER_DIRECTION=0 to require the asked side.
+ACCEPT_EITHER_DIRECTION = os.getenv("LIVENESS_ACCEPT_EITHER_DIRECTION", "1") == "1"
 MODEL_SHA256 = "87a9ac1dbb16a61eec212957e5095e62a8769c1e188af9b0198f253302c4afdb"
 DESTINATION_LANDMARKS = np.array(
     [[32.03, 38.06], [47.89, 37.98], [40.01, 47.08],
@@ -287,11 +290,18 @@ def validate_observations(observations, actions, turn_delta=MIN_HEAD_TURN_DELTA)
 
     baseline_turn = float(np.median([item["head_turn"] for item in observations[:2]]))
     direction = 1 if actions[0] == "turn_left" else -1
-    turned_frames = [
-        item["head_turn"] - baseline_turn
-        for item in prompted_frames
-        if direction * (item["head_turn"] - baseline_turn) >= turn_delta
-    ]
+    if ACCEPT_EITHER_DIRECTION and turn_delta is not MIN_HEAD_TURN_DELTA:
+        turned_frames = [
+            item["head_turn"] - baseline_turn
+            for item in prompted_frames
+            if abs(item["head_turn"] - baseline_turn) >= turn_delta
+        ]
+    else:
+        turned_frames = [
+            item["head_turn"] - baseline_turn
+            for item in prompted_frames
+            if direction * (item["head_turn"] - baseline_turn) >= turn_delta
+        ]
     if len(turned_frames) < 2:
         code = "TURN_LEFT_NOT_DETECTED" if direction > 0 else "TURN_RIGHT_NOT_DETECTED"
         raise LivenessError(code, "Head turn not detected.")

@@ -18,6 +18,7 @@ export default function Vote({ mode = 'auth' }) {
   const streamRef = useRef(null)
   const busy = useRef(false)
   const autoAttemptRef = useRef(false)
+  const attemptsRef = useRef(0)
   const { voter, setVoter, token, setToken, setReceipt: saveReceipt, logout } = useVoter()
   const [step, setStep] = useState(mode === 'vote' ? 'vote' : 'auth')
   const [candidates, setCandidates] = useState([])
@@ -91,6 +92,7 @@ export default function Vote({ mode = 'auth' }) {
     }
 
     busy.current = true
+    let retryNow = false
     setLoading(true)
     setMsg(null)
     setElapsed(null)
@@ -195,6 +197,11 @@ export default function Vote({ mode = 'auth' }) {
         setLivenessState('liveness_failed')
       }
 
+      // A head turn that was not clear enough: retry once automatically instead of waiting for a click.
+      if ((code === 'TURN_LEFT_NOT_DETECTED' || code === 'TURN_RIGHT_NOT_DETECTED') && attemptsRef.current < 2) {
+        attemptsRef.current += 1
+        retryNow = true
+      }
       const knownError = code && t(`err.${code}`) !== `err.${code}` ? t(`err.${code}`) : null
       const errorMessage = e.code === 'CAMERA_CAPTURE_ERROR' || e.code === 'CHALLENGE_INVALID' ? e.message : apiError(e, t).message
       fail(knownError || data?.message || errorMessage)
@@ -202,6 +209,7 @@ export default function Vote({ mode = 'auth' }) {
 
     busy.current = false
     setLoading(false)
+    if (retryNow) setTimeout(authenticate, 400)
   }
 
   const castVote = async () => {
